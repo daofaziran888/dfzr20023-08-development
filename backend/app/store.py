@@ -10,11 +10,22 @@ import sqlite3
 from app.seed import SEED_ROWS
 
 
+class _Tx:
+    """一次跨模块事务的内存快照：对 ``data`` 中列表的修改在提交时整体写回。"""
+
+    __slots__ = ("db", "data")
+
+    def __init__(self, db: sqlite3.Connection, data: dict[str, list]):
+        self.db = db
+        self.data = data
+
+
 class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self.tx_active = ContextVar("workbench_multi_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -45,6 +56,30 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def transaction(self, modules):
+        """跨模块写事务：一次性快照多个模块，提交时全部 upsert，失败整体回滚。
+
+        复开回访链路同时改 ``reopen_flow``、``equip_maint``、``ship_schedule``，
+        必须在同一个 ``BEGIN IMMEDIATE`` 事务里完成，避免重试产生半截单据。
+        """
+        module_keys = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            data = {module: self.read(db, module) for module in module_keys}
+            tx = _Tx(db, data)
+            token = self.tx_active.set(tx)
+            try:
+                yield tx
+                for module, records in data.items():
+                    db.execute(
+                        "INSERT INTO modules(name, records) VALUES(?, ?) "
+                        "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+                        (module, json.dumps(records, ensure_ascii=False)),
+                    )
+            finally:
+                self.tx_active.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -56,6 +91,11 @@ class Store:
         return sorted(SEED_ROWS)
 
     def rows(self, module):
+        tx = self.tx_active.get()
+        if tx is not None:
+            if module in tx.data:
+                return tx.data[module]
+            return self.read(tx.db, module)
         active = self.active.get()
         if active:
             db, current, records = active

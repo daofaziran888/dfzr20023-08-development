@@ -26,6 +26,7 @@ const navItems = [
   { label: "鱼苗投放", path: "/fry_batch" },
   { label: "收获批次", path: "/harvest" },
   { label: "设备维护", path: "/equip_maint" },
+  { label: "复开回访调度", path: "/reopen-dispatch" },
   { label: "疫病防治", path: "/disease_ctrl" },
   { label: "环境观测", path: "/env_observe" },
   { label: "人员排班", path: "/schedule" },
